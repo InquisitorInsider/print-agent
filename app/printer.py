@@ -31,6 +31,9 @@ El agente es genérico. Un trabajo puede venir de dos formas:
      drawer   -> pulso para cajón de dinero
      qr       -> data, size(1-16)
      barcode  -> data, symbology(CODE128|CODE39|EAN13), height, hri(bool)
+     image    -> base64 (PNG/JPG), width_dots (opcional): imagen DENTRO del
+                 mismo trabajo, sin corte propio (12 nov 2026: ticket del
+                 sorteo pegado a la hoja de delivery). En texto plano se omite.
 
 2) Crudo (raw): el sistema manda contenido ya formateado.
        {"raw": {"text": "....."}}                 # texto plano
@@ -206,6 +209,13 @@ def render_blocks_escpos(blocks: list, printer_cfg: dict) -> bytes:
                             b.get("height", 80), b.get("hri", True))
             out += FEED + ALIGN["left"]
 
+        elif t == "image":
+            out += ALIGN["center"]
+            out += _imagen_a_raster(b.get("base64") or "", b.get("width_dots"), printer_cfg)
+            out += ALIGN["left"]
+            # tras GS v 0 se reinicia el estado (alineación/página de códigos)
+            out += _codepage_select(codepage)
+
         elif t == "cut":
             out += CUT_FULL if (b.get("mode") == "full") else CUT_PARTIAL
 
@@ -292,7 +302,20 @@ def render_image(image_spec: dict, printer_cfg: dict) -> bytes:
             f"Impresora '{printer_cfg.get('name', '?')}' está en modo texto plano — "
             "no puede imprimir imágenes (solo impresoras en modo ESC/POS)."
         )
-    b64 = image_spec.get("base64") or ""
+    out = bytearray()
+    out += INIT
+    out += ALIGN["center"]
+    out += _imagen_a_raster(image_spec.get("base64") or "", image_spec.get("width_dots"), printer_cfg)
+    out += ALIGN["left"]
+    feed_after = image_spec.get("feed_after")
+    out += FEED * max(0, int(feed_after if feed_after is not None else 1))
+    if image_spec.get("cut", True):
+        out += CUT_PARTIAL
+    return bytes(out)
+
+
+def _imagen_a_raster(b64: str, width_dots, printer_cfg: dict) -> bytes:
+    """PNG/JPG en base64 → bytes 'GS v 0' al ancho de la impresora."""
     try:
         raw_bytes = base64.b64decode(b64, validate=False)
     except Exception as exc:
@@ -304,7 +327,7 @@ def render_image(image_spec: dict, printer_cfg: dict) -> bytes:
         raise PrinterError(f"No se pudo leer la imagen: {exc}")
 
     width_dots = int(
-        image_spec.get("width_dots")
+        width_dots
         or printer_cfg.get("image_width_dots")
         or _default_image_width(printer_cfg)
     )
@@ -316,17 +339,7 @@ def render_image(image_spec: dict, printer_cfg: dict) -> bytes:
         new_h = max(1, round(h * (width_dots / w)))
         img = img.resize((width_dots, new_h), Image.LANCZOS)
     img = img.convert("1", dither=Image.FLOYDSTEINBERG)
-
-    out = bytearray()
-    out += INIT
-    out += ALIGN["center"]
-    out += _raster_image(img)
-    out += ALIGN["left"]
-    feed_after = image_spec.get("feed_after")
-    out += FEED * max(0, int(feed_after if feed_after is not None else 1))
-    if image_spec.get("cut", True):
-        out += CUT_PARTIAL
-    return bytes(out)
+    return _raster_image(img)
 
 
 # ----------------------------- punto de entrada -----------------------------
