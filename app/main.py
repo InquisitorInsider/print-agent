@@ -84,6 +84,7 @@ class PdfPrintJob(BaseModel):
     pdf_base64: str
     name: str | None = None             # nombre del documento (para la cola de la impresora)
     color: bool | None = None           # None = lo que diga la impresora
+    duplex: bool | None = None          # doble cara si la impresora puede y hay 2+ páginas
     source: str | None = None
     model_config = {"extra": "ignore"}
 
@@ -145,7 +146,8 @@ def print_pdf_endpoint(job: PdfPrintJob, authorization: str | None = Header(defa
         raise HTTPException(status_code=400, detail=f"'{job.printer}' no es una impresora A4")
     if not job.pdf_base64:
         raise HTTPException(status_code=400, detail="Falta 'pdf_base64'")
-    content = {"pdf": {"base64": job.pdf_base64, "name": job.name or "", "color": job.color}}
+    content = {"pdf": {"base64": job.pdf_base64, "name": job.name or "", "color": job.color,
+                       "duplex": bool(job.duplex)}}
     job_id = queue.enqueue(content, printer_name=job.printer, source=source,
                            copies=max(1, min(int(job.copies or 1), 20)))
     return {"accepted": True, "job_id": job_id, "printer": job.printer, "source": source}
@@ -159,7 +161,7 @@ def list_printer_names() -> dict:
         "printers": [p["name"] for p in ps],
         # 16 dic 2026: tipo de papel de cada una, para que el sistema ofrezca
         # solo las A4 al imprimir documentos y solo tiqueteras para tickets.
-        "detalle": [{"name": p["name"], "paper": p.get("paper") or "ticket"} for p in ps],
+        "detalle": [{"name": p["name"], "paper": p.get("paper") or "ticket", "duplex": bool(p.get("duplex"))} for p in ps],
     }
 
 

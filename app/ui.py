@@ -100,6 +100,7 @@ PAGE = r"""<!DOCTYPE html>
         <div><label>Papel</label><select name="paper"><option value="ticket">Ticket (tiquetera ESC/POS)</option><option value="a4">Hoja A4 (documentos PDF)</option></select>
           <p class="hint">Solo las A4 aparecen al imprimir contratos y documentos; las tiqueteras no.</p></div>
         <div><label>Color (solo A4)</label><select name="color_mode"><option value="monochrome">Blanco y negro (ahorra tinta)</option><option value="color">Color</option></select></div>
+        <div class="row-check" style="align-self:end"><input type="checkbox" name="duplex" id="duplex"><label for="duplex">Puede imprimir a doble cara (solo A4)</label></div>
       </div>
 
       <h2 style="margin-top:10px">Conexión IPP (impresora A4 de red)</h2>
@@ -187,7 +188,7 @@ PAGE = r"""<!DOCTYPE html>
 <div class="toast" id="toast"></div>
 
 <script>
-const PBOOL = ["cut_paper","open_drawer","make_default"];
+const PBOOL = ["cut_paper","open_drawer","make_default","duplex"];
 let STATE = {printers:[], clients:[], default_printer:""};
 function toast(m){ const t=document.getElementById('toast'); t.textContent=m; t.classList.add('show'); setTimeout(()=>t.classList.remove('show'),2200); }
 function fmt(d){ return d ? d.replace('T',' ') : '—'; }

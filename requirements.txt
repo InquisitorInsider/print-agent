@@ -3,3 +3,4 @@ uvicorn[standard]==0.34.0
 pydantic==2.10.4
 Pillow==11.1.0
 pypdfium2==4.30.0
+numpy==2.1.3

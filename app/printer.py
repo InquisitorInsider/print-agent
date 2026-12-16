@@ -521,7 +521,7 @@ def _ipp_attr(tag: int, name: str, value) -> bytes:
     return bytes([tag]) + struct.pack(">H", len(n)) + n + struct.pack(">H", len(v)) + v
 
 
-def _ipp_print_job(url: str, data: bytes, fmt: str, job_name: str, color: bool) -> str:
+def _ipp_print_job(url: str, data: bytes, fmt: str, job_name: str, color: bool, sides: str = "") -> str:
     """Manda UNA página. Devuelve un aviso ("" si todo bien).
 
     16 dic 2026 (bug: imprimía sin parar): la Canon imprime aunque responda
@@ -544,7 +544,10 @@ def _ipp_print_job(url: str, data: bytes, fmt: str, job_name: str, color: bool) 
     body += b"\x02"
     body += _ipp_attr(0x44, "media", "iso_a4_210x297mm")
     body += _ipp_attr(0x44, "print-color-mode", "color" if color else "monochrome")
-    body += _ipp_attr(0x44, "print-scaling", "fit")
+    if sides:
+        body += _ipp_attr(0x44, "sides", sides)
+    else:
+        body += _ipp_attr(0x44, "print-scaling", "fit")
     body += b"\x03" + data
     req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/ipp"})
     try:
@@ -561,6 +564,118 @@ def _ipp_print_job(url: str, data: bytes, fmt: str, job_name: str, color: bool) 
     return "" if status < 0x0100 else f"la impresora respondió 0x{status:04x}"
 
 
+# ───── doble cara (16 dic 2026): documento entero en UN trabajo PWG raster ─────
+# La Canon G6010 solo hace dúplex si recibe todas las páginas en un mismo
+# trabajo; acepta image/pwg-raster a 600 ppp en escala de grises (sgray_8) y su
+# reverso va girado 180° (pwg-raster-document-sheet-back = rotated).
+PWG_DPI = 600
+A4_PX = (4960, 7016)   # 210 × 297 mm a 600 ppp
+
+
+def _pwg_linea(px) -> bytes:
+    """Una línea en el run-length del PWG raster (1 byte por píxel)."""
+    import numpy as np
+    w = px.shape[0]
+    cortes = np.flatnonzero(px[1:] != px[:-1]) + 1
+    inicios = np.concatenate(([0], cortes))
+    largos = np.diff(np.concatenate((inicios, [w])))
+    out = bytearray()
+    lit: list[int] = []
+
+    def soltar():
+        if not lit:
+            return
+        if len(lit) == 1:
+            out.extend((0, lit[0]))
+        else:
+            out.append(257 - len(lit))
+            out.extend(lit)
+        lit.clear()
+
+    vals = px[inicios].tolist()
+    for v, n in zip(vals, largos.tolist()):
+        if n == 1:
+            lit.append(v)
+            if len(lit) == 128:
+                soltar()
+            continue
+        soltar()
+        while n > 0:
+            k = min(n, 128)
+            if k == 1:
+                lit.append(v)
+            else:
+                out.extend((k - 1, v))
+            n -= k
+    soltar()
+    return bytes(out)
+
+
+def _pwg_cabecera(w: int, h: int, duplex: bool, reverso: bool, total: int) -> bytes:
+    import struct
+    hdr = bytearray(1796)
+    hdr[0:9] = b"PwgRaster"
+
+    def u32(off, val):
+        struct.pack_into(">I", hdr, off, val & 0xFFFFFFFF)
+
+    def i32(off, val):
+        struct.pack_into(">i", hdr, off, val)
+
+    u32(272, 1 if duplex else 0)          # Duplex
+    u32(276, PWG_DPI); u32(280, PWG_DPI)  # HWResolution
+    u32(340, 1)                           # NumCopies
+    u32(352, 595); u32(356, 842)          # PageSize (puntos)
+    u32(368, 0)                           # Tumble: no (borde largo)
+    u32(372, w); u32(376, h)              # Width, Height
+    u32(384, 8); u32(388, 8)              # BitsPerColor, BitsPerPixel
+    u32(392, w)                           # BytesPerLine
+    u32(400, 18)                          # ColorSpace sGray
+    u32(420, 1)                           # NumColors
+    u32(452, total)                       # TotalPageCount
+    i32(456, -1 if reverso else 1)        # CrossFeedTransform
+    i32(460, -1 if reverso else 1)        # FeedTransform
+    u32(472, w); u32(476, h)              # ImageBox derecha/abajo
+    hdr[1732:1748] = b"iso_a4_210x297mm"  # PageSizeName
+    return bytes(hdr)
+
+
+def pdf_a_pwg(pdf_bytes: bytes, duplex: bool) -> bytes:
+    import numpy as np
+    import pypdfium2 as pdfium
+    from PIL import Image
+
+    doc = pdfium.PdfDocument(pdf_bytes)
+    try:
+        n = len(doc)
+        out = bytearray(b"RaS2")
+        for i in range(n):
+            img = doc[i].render(scale=PWG_DPI / 72, grayscale=True).to_pil().convert("L")
+            if img.size != A4_PX:
+                img.thumbnail(A4_PX)
+                hoja = Image.new("L", A4_PX, 255)
+                hoja.paste(img, ((A4_PX[0] - img.width) // 2, (A4_PX[1] - img.height) // 2))
+                img = hoja
+            reverso = duplex and i % 2 == 1
+            if reverso:
+                img = img.rotate(180)
+            a = np.asarray(img, dtype=np.uint8)
+            out += _pwg_cabecera(A4_PX[0], A4_PX[1], duplex, reverso, n)
+            y, h = 0, a.shape[0]
+            while y < h:
+                rep = 1
+                while y + rep < h and rep < 256 and np.array_equal(a[y + rep], a[y]):
+                    rep += 1
+                out.append(rep - 1)
+                out += _pwg_linea(a[y])
+                y += rep
+        if n == 0:
+            raise PrinterError("El PDF no tiene páginas")
+        return bytes(out)
+    finally:
+        doc.close()
+
+
 def print_pdf(spec: dict, printer_cfg: dict) -> None:
     import base64
 
@@ -572,7 +687,27 @@ def print_pdf(spec: dict, printer_cfg: dict) -> None:
     color = spec.get("color")
     if color is None:
         color = (printer_cfg.get("color_mode") or "monochrome") == "color"
-    paginas = pdf_a_jpegs(base64.b64decode(spec["base64"]), bool(color))
+    pdf = base64.b64decode(spec["base64"])
+    if spec.get("duplex") and printer_cfg.get("duplex") and not color:
+        import pypdfium2 as pdfium
+        d = pdfium.PdfDocument(pdf)
+        n = len(d)
+        d.close()
+        if n > 1:
+            # doble cara: cada copia = un trabajo con el documento entero
+            nombre = (spec.get("name") or "documento").strip() or "documento"
+            raster = pdf_a_pwg(pdf, duplex=True)
+            copias = max(1, int(spec.get("copies") or 1))
+            hechas = int(spec.get("hechas") or 0)
+            while hechas < copias:
+                aviso = _ipp_print_job(url, raster, "image/pwg-raster", nombre, False,
+                                       sides="two-sided-long-edge")
+                if aviso:
+                    spec.setdefault("avisos", []).append(f"copia {hechas + 1}: {aviso}")
+                hechas += 1
+                spec["hechas"] = hechas
+            return
+    paginas = pdf_a_jpegs(pdf, bool(color))
     nombre = (spec.get("name") or "documento").strip() or "documento"
     copias = max(1, int(spec.get("copies") or 1))
     total = len(paginas) * copias

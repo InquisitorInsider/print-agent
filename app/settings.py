@@ -26,7 +26,7 @@ from . import config
 _PATH = os.path.join(config.DATA_DIR, "settings.json")
 _lock = threading.RLock()
 
-_PRINTER_BOOL = {"cut_paper", "open_drawer"}
+_PRINTER_BOOL = {"cut_paper", "open_drawer", "duplex"}  # duplex: A4 a doble cara (16 dic 2026)
 _PRINTER_INT = {"paper_width_chars"}
 _GLOBAL_INT = {"retry_delay_seconds", "max_attempts", "keep_done"}
 
