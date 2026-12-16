@@ -521,12 +521,15 @@ def _ipp_attr(tag: int, name: str, value) -> bytes:
     return bytes([tag]) + struct.pack(">H", len(n)) + n + struct.pack(">H", len(v)) + v
 
 
-class IppOcupada(PrinterError):
-    """La impresora respondió ocupada/temporal: reintentar la MISMA página."""
+def _ipp_print_job(url: str, data: bytes, fmt: str, job_name: str, color: bool) -> str:
+    """Manda UNA página. Devuelve un aviso ("" si todo bien).
 
-
-def _ipp_print_job(url: str, data: bytes, fmt: str, job_name: str, color: bool) -> None:
+    16 dic 2026 (bug: imprimía sin parar): la Canon imprime aunque responda
+    "ocupada"/error, así que la respuesta NO decide reintentos. Solo se
+    lanza error si no se pudo conectar (la página no salió)."""
+    import socket as _s
     import struct
+    import urllib.error
     import urllib.request
 
     uri = url.replace("http://", "ipp://", 1).replace("https://", "ipps://", 1)
@@ -546,16 +549,16 @@ def _ipp_print_job(url: str, data: bytes, fmt: str, job_name: str, color: bool) 
     req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/ipp"})
     try:
         resp = urllib.request.urlopen(req, timeout=60).read()
-    except OSError as exc:
-        raise PrinterError(f"No se pudo enviar a la impresora A4 ({url}) — {exc}")
+    except urllib.error.URLError as exc:
+        if isinstance(exc.reason, (ConnectionRefusedError, _s.gaierror, OSError)) and not isinstance(exc.reason, TimeoutError):
+            raise PrinterError(f"No se pudo conectar a la impresora A4 ({url}) — {exc.reason}")
+        return f"sin respuesta clara: {exc}"
+    except (TimeoutError, OSError) as exc:
+        return f"sin respuesta clara: {exc}"  # ya se envió: no se reintenta
     if len(resp) < 4:
-        raise PrinterError("La impresora A4 respondió vacío")
+        return "respuesta vacía"
     status = struct.unpack(">H", resp[2:4])[0]
-    # 0x0505 temporal, 0x0506 no acepta trabajos (aún), 0x0507 ocupada
-    if status in (0x0505, 0x0506, 0x0507):
-        raise IppOcupada(f"La impresora A4 está ocupada (estado IPP 0x{status:04x})")
-    if status >= 0x0100:
-        raise PrinterError(f"La impresora A4 rechazó el trabajo (estado IPP 0x{status:04x})")
+    return "" if status < 0x0100 else f"la impresora respondió 0x{status:04x}"
 
 
 def print_pdf(spec: dict, printer_cfg: dict) -> None:
@@ -579,8 +582,8 @@ def print_pdf(spec: dict, printer_cfg: dict) -> None:
     hechas = int(spec.get("hechas") or 0)
     while hechas < total:
         i = hechas % len(paginas)
-        # si está ocupada, IppOcupada sube a la cola: reintenta a los pocos
-        # segundos desde ESTA página (no se bloquea la cola de tickets).
-        _ipp_print_job(url, paginas[i], "image/jpeg", f"{nombre} ({i + 1}/{len(paginas)})", bool(color))
+        aviso = _ipp_print_job(url, paginas[i], "image/jpeg", f"{nombre} ({i + 1}/{len(paginas)})", bool(color))
+        if aviso:
+            spec.setdefault("avisos", []).append(f"página {i + 1}: {aviso}")
         hechas += 1
         spec["hechas"] = hechas
