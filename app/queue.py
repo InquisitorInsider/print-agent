@@ -74,8 +74,14 @@ def _process_one(filename: str) -> None:
         if printer_cfg is None:
             wanted = job.get("printer") or "(por defecto)"
             raise printer.PrinterError(f"No existe la impresora '{wanted}'")
-        for _ in range(job.get("copies", 1)):
+        if job["content"].get("pdf"):
+            # PDF A4: las copias y el avance por página los maneja print_pdf
+            # (un reintento no vuelve a imprimir lo ya impreso).
+            job["content"]["pdf"]["copies"] = job.get("copies", 1)
             printer.print_job(job["content"], printer_cfg)
+        else:
+            for _ in range(job.get("copies", 1)):
+                printer.print_job(job["content"], printer_cfg)
     except Exception as exc:  # noqa: BLE001  capturamos todo para reintentar
         job["attempts"] = job.get("attempts", 0) + 1
         job["last_error"] = str(exc)

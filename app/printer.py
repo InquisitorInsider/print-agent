@@ -521,6 +521,10 @@ def _ipp_attr(tag: int, name: str, value) -> bytes:
     return bytes([tag]) + struct.pack(">H", len(n)) + n + struct.pack(">H", len(v)) + v
 
 
+class IppOcupada(PrinterError):
+    """La impresora respondió ocupada/temporal: reintentar la MISMA página."""
+
+
 def _ipp_print_job(url: str, data: bytes, fmt: str, job_name: str, color: bool) -> None:
     import struct
     import urllib.request
@@ -547,6 +551,9 @@ def _ipp_print_job(url: str, data: bytes, fmt: str, job_name: str, color: bool) 
     if len(resp) < 4:
         raise PrinterError("La impresora A4 respondió vacío")
     status = struct.unpack(">H", resp[2:4])[0]
+    # 0x0505 temporal, 0x0506 no acepta trabajos (aún), 0x0507 ocupada
+    if status in (0x0505, 0x0506, 0x0507):
+        raise IppOcupada(f"La impresora A4 está ocupada (estado IPP 0x{status:04x})")
     if status >= 0x0100:
         raise PrinterError(f"La impresora A4 rechazó el trabajo (estado IPP 0x{status:04x})")
 
@@ -564,5 +571,16 @@ def print_pdf(spec: dict, printer_cfg: dict) -> None:
         color = (printer_cfg.get("color_mode") or "monochrome") == "color"
     paginas = pdf_a_jpegs(base64.b64decode(spec["base64"]), bool(color))
     nombre = (spec.get("name") or "documento").strip() or "documento"
-    for i, jpg in enumerate(paginas, start=1):
-        _ipp_print_job(url, jpg, "image/jpeg", f"{nombre} ({i}/{len(paginas)})", bool(color))
+    copias = max(1, int(spec.get("copies") or 1))
+    total = len(paginas) * copias
+    # 16 dic 2026 (bug: imprimía sin parar): "hechas" se guarda en el trabajo
+    # (la cola lo persiste si hay error), así un reintento sigue desde la
+    # página siguiente y NUNCA repite lo ya impreso.
+    hechas = int(spec.get("hechas") or 0)
+    while hechas < total:
+        i = hechas % len(paginas)
+        # si está ocupada, IppOcupada sube a la cola: reintenta a los pocos
+        # segundos desde ESTA página (no se bloquea la cola de tickets).
+        _ipp_print_job(url, paginas[i], "image/jpeg", f"{nombre} ({i + 1}/{len(paginas)})", bool(color))
+        hechas += 1
+        spec["hechas"] = hechas
