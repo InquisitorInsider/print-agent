@@ -55,6 +55,12 @@ def _coerce_printer(p: dict) -> dict:
         # --- LPR / LPD ---
         "lpr_host": str(p.get("lpr_host", "")).strip(),
         "lpr_queue": str(p.get("lpr_queue", "")).strip(),
+        # --- IPP (impresoras A4 de red: Canon, HP, Epson…) ---
+        "ipp_url": str(p.get("ipp_url", "")).strip(),
+        # --- Papel (16 dic 2026): "ticket" = tiquetera ESC/POS; "a4" = hoja A4.
+        # Solo las "a4" reciben documentos PDF (/print-pdf). Una IPP es A4 por defecto.
+        "paper": ("a4" if str(p.get("paper") or ("a4" if str(p.get("conn_type", "")).strip().lower() == "ipp" else "ticket")).strip().lower() == "a4" else "ticket"),
+        "color_mode": ("color" if str(p.get("color_mode", "")).strip().lower() == "color" else "monochrome"),
         # --- Formato ---
         "print_mode": (str(p.get("print_mode", "escpos")).strip().lower() or "escpos"),
         "codepage": str(p.get("codepage", "cp850")).strip() or "cp850",

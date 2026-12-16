@@ -9,7 +9,9 @@ API para sistemas que imprimen:
                         Header opcional: Authorization: Bearer <token-del-cliente>
   POST /print-image  -> encolar una IMAGEN (PNG/JPG en base64), más lento
                         (rasterizado ESC/POS). Mismo header de auth.
-  GET  /printers     -> lista de nombres de impresoras disponibles
+  POST /print-pdf    -> encolar un PDF para una impresora A4 (IPP). Solo
+                        impresoras con papel "a4"; las tiqueteras no.
+  GET  /printers     -> lista de nombres de impresoras disponibles (+ papel)
   GET  /health       -> salud del servicio y de la cola
 
 Interfaz / administración (protegida con ADMIN_PASSWORD si se define):
@@ -76,6 +78,16 @@ class ImagePrintJob(BaseModel):
     model_config = {"extra": "ignore"}
 
 
+class PdfPrintJob(BaseModel):
+    printer: str
+    copies: int | None = 1
+    pdf_base64: str
+    name: str | None = None             # nombre del documento (para la cola de la impresora)
+    color: bool | None = None           # None = lo que diga la impresora
+    source: str | None = None
+    model_config = {"extra": "ignore"}
+
+
 def _resolve_source(authorization: str | None, explicit: str | None) -> str:
     """Autentica por token (si hay clientes) y devuelve el nombre del origen."""
     token = None
@@ -124,11 +136,30 @@ def print_image_endpoint(job: ImagePrintJob, authorization: str | None = Header(
             "source": source}
 
 
+@app.post("/print-pdf", status_code=202)
+def print_pdf_endpoint(job: PdfPrintJob, authorization: str | None = Header(default=None)) -> dict:
+    """16 dic 2026: documento A4 (PDF) a una impresora A4 de red (IPP)."""
+    source = _resolve_source(authorization, job.source)
+    p = settings.get_printer(job.printer) if job.printer else None
+    if not p or p.get("paper") != "a4" or p.get("conn_type") != "ipp":
+        raise HTTPException(status_code=400, detail=f"'{job.printer}' no es una impresora A4")
+    if not job.pdf_base64:
+        raise HTTPException(status_code=400, detail="Falta 'pdf_base64'")
+    content = {"pdf": {"base64": job.pdf_base64, "name": job.name or "", "color": job.color}}
+    job_id = queue.enqueue(content, printer_name=job.printer, source=source,
+                           copies=max(1, min(int(job.copies or 1), 20)))
+    return {"accepted": True, "job_id": job_id, "printer": job.printer, "source": source}
+
+
 @app.get("/printers")
 def list_printer_names() -> dict:
+    ps = settings.list_printers()
     return {
         "default": settings.default_printer(),
-        "printers": [p["name"] for p in settings.list_printers()],
+        "printers": [p["name"] for p in ps],
+        # 16 dic 2026: tipo de papel de cada una, para que el sistema ofrezca
+        # solo las A4 al imprimir documentos y solo tiqueteras para tickets.
+        "detalle": [{"name": p["name"], "paper": p.get("paper") or "ticket"} for p in ps],
     }
 
 
@@ -199,6 +230,34 @@ def api_test(payload: dict | None = None, _: None = Depends(require_admin)) -> d
     job_id = queue.enqueue(_sample_doc(name or settings.default_printer()),
                            printer_name=name, source="prueba")
     return {"accepted": True, "job_id": job_id}
+
+
+@app.post("/api/test-pdf", status_code=202)
+def api_test_pdf(payload: dict | None = None, _: None = Depends(require_admin)) -> dict:
+    """Página A4 de prueba para una impresora A4."""
+    name = (payload or {}).get("printer", "") if payload else ""
+    p = settings.get_printer(name) or {}
+    if p.get("paper") != "a4":
+        raise HTTPException(status_code=400, detail="Elige una impresora A4")
+    content = {"pdf": {"base64": _sample_pdf_base64(name), "name": "Prueba print-agent"}}
+    return {"accepted": True, "job_id": queue.enqueue(content, printer_name=name, source="prueba")}
+
+
+def _sample_pdf_base64(printer_name: str) -> str:
+    import base64
+    import io
+
+    from PIL import Image, ImageDraw
+    w, h = 1240, 1754  # A4 a 150 ppp
+    img = Image.new("L", (w, h), 255)
+    d = ImageDraw.Draw(img)
+    d.rectangle([60, 60, w - 60, h - 60], outline=0, width=4)
+    for i, t in enumerate(["PRUEBA A4 - print-agent", f"Impresora: {printer_name}",
+                           datetime.now().strftime("%Y-%m-%d %H:%M:%S")]):
+        d.text((120, 140 + i * 40), t, fill=0)
+    buf = io.BytesIO()
+    img.save(buf, format="PDF", resolution=150)
+    return base64.b64encode(buf.getvalue()).decode("ascii")
 
 
 @app.post("/api/test-image", status_code=202)

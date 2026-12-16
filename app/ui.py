@@ -67,6 +67,7 @@ PAGE = r"""<!DOCTYPE html>
       <select id="testPrinter" style="max-width:220px"></select>
       <button class="primary" onclick="testPrint()">Imprimir prueba</button>
       <button onclick="testPrintImage()">Probar imagen</button>
+      <button onclick="testPrintPdf()">Probar A4</button>
       <button onclick="retryFailed()">Reintentar fallidos</button>
       <button onclick="clearFailed()">Vaciar fallidos</button>
       <button onclick="loadStatus()">Refrescar</button>
@@ -89,9 +90,21 @@ PAGE = r"""<!DOCTYPE html>
             <option value="raw">RAW por red (puerto 9100) — print server / impresora LAN</option>
             <option value="lpr">LPR / LPD (puerto 515) — como en Windows</option>
             <option value="smb">SMB — impresora compartida por Windows</option>
+            <option value="ipp">IPP — impresora A4 de red (Canon, HP, Epson…)</option>
           </select>
           <p class="hint">Rellena solo la sección que corresponda a tu tipo de conexión.</p>
         </div>
+      </div>
+
+      <div class="grid">
+        <div><label>Papel</label><select name="paper"><option value="ticket">Ticket (tiquetera ESC/POS)</option><option value="a4">Hoja A4 (documentos PDF)</option></select>
+          <p class="hint">Solo las A4 aparecen al imprimir contratos y documentos; las tiqueteras no.</p></div>
+        <div><label>Color (solo A4)</label><select name="color_mode"><option value="monochrome">Blanco y negro (ahorra tinta)</option><option value="color">Color</option></select></div>
+      </div>
+
+      <h2 style="margin-top:10px">Conexión IPP (impresora A4 de red)</h2>
+      <div class="grid">
+        <div><label>Dirección IPP</label><input name="ipp_url" placeholder="http://192.168.1.15:631/ipp/print"><p class="hint">Casi todas las impresoras de red (AirPrint) usan :631/ipp/print. Se imprime cada página como imagen.</p></div>
       </div>
 
       <h2 style="margin-top:10px">Conexión RAW (red / print server)</h2>
@@ -186,12 +199,14 @@ async function loadSettings(){
   let t = '<tr><th>Nombre</th><th>Conexión</th><th>Modo</th><th></th></tr>';
   for(const p of STATE.printers){
     const def = p.name===STATE.default_printer ? '<span class="tag">por defecto</span>' : '';
-    const dest = (p.conn_type==='raw')
+    const dest = (p.conn_type==='ipp')
+      ? `IPP ${esc(p.ipp_url)}`
+      : (p.conn_type==='raw')
       ? `RAW ${esc(p.raw_host)}:${esc(p.raw_port)}`
       : (p.conn_type==='lpr')
       ? `LPR ${esc(p.lpr_host)}:${esc(p.lpr_port)} (${esc(p.lpr_queue)})`
       : `SMB ${esc(p.smb_host)}/${esc(p.smb_share)}`;
-    t += `<tr><td>${esc(p.name)}${def}</td><td class="muted">${dest}</td><td class="muted">${esc(p.print_mode)}</td>
+    t += `<tr><td>${esc(p.name)}${def}</td><td class="muted">${dest}</td><td class="muted">${p.paper==='a4'?'<span class="tag">A4</span>':esc(p.print_mode)}</td>
       <td><button class="sm" onclick='editPrinter(${JSON.stringify(p.name)})'>editar</button>
           <button class="sm danger" onclick='delPrinter(${JSON.stringify(p.name)})'>borrar</button></td></tr>`;
   }
@@ -221,7 +236,7 @@ function hidePrinterForm(){ document.getElementById('pform').style.display='none
 function newPrinter(){
   const f=document.getElementById('pform'); f.reset();
   f.conn_type.value='raw'; f.raw_port.value=9100; f.lpr_port.value=515;
-  f.print_mode.value='escpos'; f.cut_paper.checked=true; f.paper_width_chars.value=48; f.codepage.value='cp850';
+  f.print_mode.value='escpos'; f.paper.value='ticket'; f.color_mode.value='monochrome'; f.cut_paper.checked=true; f.paper_width_chars.value=48; f.codepage.value='cp850';
   showPrinterForm(); f.name.focus();
 }
 function editPrinter(name){
@@ -287,6 +302,9 @@ async function loadStatus(){
 async function testPrint(){ const p=document.getElementById('testPrinter').value;
   const r=await fetch('api/test',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({printer:p})});
   toast(r.ok?'Ticket de prueba enviado a la cola':'Error'); loadStatus(); }
+async function testPrintPdf(){ const p=document.getElementById('testPrinter').value;
+  const r=await fetch('api/test-pdf',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({printer:p})});
+  const j=await r.json().catch(()=>({})); toast(r.ok?'Página A4 de prueba enviada a la cola':'Error: '+(j.detail||r.status)); loadStatus(); }
 async function testPrintImage(){ const p=document.getElementById('testPrinter').value;
   const r=await fetch('api/test-image',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({printer:p})});
   toast(r.ok?'Imagen de prueba enviada a la cola':'Error'); loadStatus(); }

@@ -344,7 +344,8 @@ def _imagen_a_raster(b64: str, width_dots, printer_cfg: dict) -> bytes:
 
 # ----------------------------- punto de entrada -----------------------------
 def render(content: dict, printer_cfg: dict) -> bytes:
-    """content: {"blocks": [...]}, {"raw": {...}} o {"image": {...}}."""
+    """content: {"blocks": [...]}, {"raw": {...}} o {"image": {...}}.
+    Los PDF ({"pdf": {...}}) no pasan por aquí: ver print_pdf()."""
     if content.get("image"):
         return render_image(content["image"], printer_cfg)
     if content.get("raw"):
@@ -476,4 +477,92 @@ def _send_smb(payload: bytes, printer_cfg: dict) -> None:
 
 
 def print_job(content: dict, printer_cfg: dict) -> None:
+    if content.get("pdf"):
+        print_pdf(content["pdf"], printer_cfg)
+        return
+    if (printer_cfg.get("conn_type") or "").lower() == "ipp":
+        raise PrinterError(f"'{printer_cfg.get('name','?')}' es una impresora A4 (IPP): solo recibe documentos PDF")
     send_to_printer(render(content, printer_cfg), printer_cfg)
+
+
+# ----------------------------- documentos A4 (PDF por IPP) -----------------------------
+# 16 dic 2026: imprimir PDF (contratos, cotizaciones…) en una impresora A4 de red
+# sin depender del navegador de la tablet. Muchas impresoras de oficina (ej. Canon
+# G6010) NO aceptan PDF por IPP, pero sí JPEG: cada página se dibuja a 300 ppp y
+# se manda como un trabajo IPP aparte, en orden.
+PDF_DPI = 300
+
+
+def pdf_a_jpegs(pdf_bytes: bytes, color: bool, dpi: int = PDF_DPI) -> list[bytes]:
+    import io
+
+    import pypdfium2 as pdfium
+
+    doc = pdfium.PdfDocument(pdf_bytes)
+    out = []
+    try:
+        for i in range(len(doc)):
+            img = doc[i].render(scale=dpi / 72).to_pil()
+            img = img.convert("RGB" if color else "L")
+            buf = io.BytesIO()
+            img.save(buf, format="JPEG", quality=90, dpi=(dpi, dpi))
+            out.append(buf.getvalue())
+    finally:
+        doc.close()
+    if not out:
+        raise PrinterError("El PDF no tiene páginas")
+    return out
+
+
+def _ipp_attr(tag: int, name: str, value) -> bytes:
+    import struct
+    v = value if isinstance(value, bytes) else str(value).encode("utf-8")
+    n = name.encode("utf-8")
+    return bytes([tag]) + struct.pack(">H", len(n)) + n + struct.pack(">H", len(v)) + v
+
+
+def _ipp_print_job(url: str, data: bytes, fmt: str, job_name: str, color: bool) -> None:
+    import struct
+    import urllib.request
+
+    uri = url.replace("http://", "ipp://", 1).replace("https://", "ipps://", 1)
+    body = b"\x02\x00" + struct.pack(">H", 0x0002) + struct.pack(">I", 1)
+    body += b"\x01"
+    body += _ipp_attr(0x47, "attributes-charset", "utf-8")
+    body += _ipp_attr(0x48, "attributes-natural-language", "es")
+    body += _ipp_attr(0x45, "printer-uri", uri)
+    body += _ipp_attr(0x42, "requesting-user-name", "print-agent")
+    body += _ipp_attr(0x42, "job-name", job_name[:200])
+    body += _ipp_attr(0x49, "document-format", fmt)
+    body += b"\x02"
+    body += _ipp_attr(0x44, "media", "iso_a4_210x297mm")
+    body += _ipp_attr(0x44, "print-color-mode", "color" if color else "monochrome")
+    body += _ipp_attr(0x44, "print-scaling", "fit")
+    body += b"\x03" + data
+    req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/ipp"})
+    try:
+        resp = urllib.request.urlopen(req, timeout=60).read()
+    except OSError as exc:
+        raise PrinterError(f"No se pudo enviar a la impresora A4 ({url}) — {exc}")
+    if len(resp) < 4:
+        raise PrinterError("La impresora A4 respondió vacío")
+    status = struct.unpack(">H", resp[2:4])[0]
+    if status >= 0x0100:
+        raise PrinterError(f"La impresora A4 rechazó el trabajo (estado IPP 0x{status:04x})")
+
+
+def print_pdf(spec: dict, printer_cfg: dict) -> None:
+    import base64
+
+    if (printer_cfg.get("paper") or "ticket") != "a4" or (printer_cfg.get("conn_type") or "").lower() != "ipp":
+        raise PrinterError(f"'{printer_cfg.get('name','?')}' no es una impresora A4 (IPP): no imprime PDF")
+    url = (printer_cfg.get("ipp_url") or "").strip()
+    if not url:
+        raise PrinterError(f"Impresora '{printer_cfg.get('name','?')}' sin dirección IPP")
+    color = spec.get("color")
+    if color is None:
+        color = (printer_cfg.get("color_mode") or "monochrome") == "color"
+    paginas = pdf_a_jpegs(base64.b64decode(spec["base64"]), bool(color))
+    nombre = (spec.get("name") or "documento").strip() or "documento"
+    for i, jpg in enumerate(paginas, start=1):
+        _ipp_print_job(url, jpg, "image/jpeg", f"{nombre} ({i}/{len(paginas)})", bool(color))
